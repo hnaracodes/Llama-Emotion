@@ -4,7 +4,7 @@ Research system that teaches a **frozen** Llama 3.2 1B to respond with affect-co
 
 > **Public framing:** *Brain-inspired spiking affective adapter trained on emotional dialogue and validated by measurable shifts in a frozen Llama — not a digital clone of the human amygdala.*
 
-The root README previously described an early TRIBEv2 → SNN → Llama prototype. The shipped product is further along: **EmpatheticDialogues-supervised Gate v3.1**, collapse-hardened interactive chat (CLI + React web), Microscope API, and documented behavioral benchmarks. Full write-ups live in [`docs/`](docs/) and [`data/README.md`](data/README.md).
+The shipped product is further along: **EmpatheticDialogues-supervised Gate v3.1**, collapse-hardened interactive chat (CLI + React web), Microscope API, and documented behavioral benchmarks. Full write-ups live in [`docs/`](docs/) and [`data/README.md`](data/README.md).
 
 ---
 
