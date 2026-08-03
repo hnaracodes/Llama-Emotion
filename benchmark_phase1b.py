@@ -42,7 +42,7 @@ def _parse_seq_lens(raw: str) -> list[int]:
     return [int(part.strip()) for part in raw.split(",") if part.strip()]
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="phase1b")
 def main(skip_8192: bool = False, seq_lens: str = ""):
     if seq_lens:
         lengths = _parse_seq_lens(seq_lens)

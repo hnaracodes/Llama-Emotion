@@ -23,7 +23,13 @@ from src.config import ARTIFACTS_MOUNT, CHAT_AB_TRANSCRIPTS
 def benchmark_phase_loop(min_turns: int = 8) -> dict:
     import numpy as np
 
-    from src.affective.coupling import affect_coupling_corr, couple
+    from src.affective.coupling import (
+        COUPLING_INSUFFICIENT_DATA,
+        MIN_COUPLING_SAMPLES,
+        affect_coupling_corr,
+        couple,
+        format_coupling_corr,
+    )
     from src.affective.dynamics import AffectDynamics
     from src.affective.pipeline import run_encoder_pipeline
     from src.benchmark.scenarios import load_holdout_scenarios
@@ -46,6 +52,7 @@ def benchmark_phase_loop(min_turns: int = 8) -> dict:
             )
 
     runs: dict[str, dict] = {}
+    measured_rs: list[float] = []
 
     for arc_id, msgs in arc_specs:
         pipe, source = run_encoder_pipeline(msgs, encoder=encoder)
@@ -59,21 +66,27 @@ def benchmark_phase_loop(min_turns: int = 8) -> dict:
 
         n_deltas = max(0, len(user_vecs) - 1)
         coupling_r = affect_coupling_corr(user_vecs, internal)
+        if coupling_r is not None:
+            measured_rs.append(coupling_r)
+        # T9: an arc too short for a meaningful Pearson r cannot be labelled
+        # scientific — that combination is the AF-3 "metric lie" this guard closes.
         scientific = (
             enc_meta.source == "trained"
             and amy_meta.source == "trained"
             and source.startswith("encoder:")
             and "synthetic" not in source
-            and n_deltas >= 5
+            and coupling_r is not None
         )
 
         runs[arc_id] = {
             "turns": len(msgs),
             "n_deltas": n_deltas,
             "source": source,
-            "coupling_corr": round(coupling_r, 4),
+            "coupling_corr": format_coupling_corr(coupling_r),
+            "coupling_corr_measurable": coupling_r is not None,
+            "min_coupling_samples": MIN_COUPLING_SAMPLES,
             "scientific": scientific,
-            "exploratory": n_deltas < 5,
+            "exploratory": coupling_r is None,
             "encoder_source": enc_meta.source,
             "amygdala_source": amy_meta.source,
         }
@@ -83,11 +96,12 @@ def benchmark_phase_loop(min_turns: int = 8) -> dict:
         "min_turns_filter": min_turns,
         "arcs": runs,
         "summary": {
-            "mean_coupling_corr": round(
-                float(np.mean([runs[a]["coupling_corr"] for a in runs])), 4
-            )
-            if runs
-            else 0.0,
+            # Averaged over measurable arcs only; the marker (not 0.0) when none
+            # of the arcs was long enough for Pearson r to mean anything.
+            "mean_coupling_corr": round(float(np.mean(measured_rs)), 4)
+            if measured_rs
+            else COUPLING_INSUFFICIENT_DATA,
+            "arcs_with_measurable_coupling": len(measured_rs),
             "scientific": all(runs[a]["scientific"] for a in runs) if runs else False,
             "exploratory_arcs": sum(1 for a in runs if runs[a]["exploratory"]),
         },
@@ -99,6 +113,6 @@ def benchmark_phase_loop(min_turns: int = 8) -> dict:
     return result
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="phase_loop")
 def main(min_turns: int = 8):
     print(json.dumps(benchmark_phase_loop.remote(min_turns), indent=2))

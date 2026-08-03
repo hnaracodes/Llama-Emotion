@@ -83,7 +83,7 @@ class WebChatServer:
             self.engine.cleanup()
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="web_serve")
 def main():
     print(
         "Deploy with: py -3 -m modal deploy run_web_serve.py\n"

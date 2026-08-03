@@ -80,7 +80,7 @@ def run_hybrid_inference(strength: float = 1.0) -> dict:
     return results
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="hybrid")
 def main(strength: float = 1.0):
     result = run_hybrid_inference.remote(strength=strength)
     print(json.dumps(result, indent=2))

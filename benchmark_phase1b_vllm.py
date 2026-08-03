@@ -46,7 +46,7 @@ def benchmark_kv_vllm() -> dict:
     return results
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="phase1b_vllm")
 def main():
     result = benchmark_kv_vllm.remote()
     print(json.dumps(result, indent=2))

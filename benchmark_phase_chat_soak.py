@@ -132,7 +132,7 @@ def benchmark_phase_chat_soak(
     return result
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="chat_soak")
 def main(max_new_tokens: int = CHAT_MAX_NEW_TOKENS, fail_on_collapse: bool = True):
     print(
         json.dumps(

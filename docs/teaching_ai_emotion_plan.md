@@ -516,8 +516,12 @@ constant gain, modulation scales linearly; registry records per-layer norms.
 
 ### Risk
 
-- `patch_attention_pre_softmax` already disables cache (auditor 2.5). Do **not** route event gain
-through that path for chat; keep it on the residual hook to preserve long-context KV. Documented.
+- ~~`patch_attention_pre_softmax` already disables cache (auditor 2.5). Do **not** route event gain
+through that path for chat; keep it on the residual hook to preserve long-context KV.~~
+**Resolved by deletion (NEXT_STEPS T15).** The function was removed from
+`src/llm/hooks.py` rather than left as a footgun to be documented around. Residual-stream
+modulation is now the only hook path, so the KV-cache hazard is structurally unreachable
+instead of merely discouraged.
 
 ### Revisions from audit (AF-5, AF-9, AF-11)
 

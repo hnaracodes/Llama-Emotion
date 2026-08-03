@@ -22,6 +22,16 @@ def compute_traits(
 
     affective_vectors: (T, D)
     spikes: (T, D)
+
+    NOT a readout of the steering signal (NEXT_STEPS T17). Callers pass
+    `pipe["affective_vectors"]` — the *encoder* trajectory, pre-SNN — while the
+    vector that actually drives the gate is `sig["vector"]` (SNN output, then
+    coupled, integrated by AffectDynamics, and norm-clipped in
+    `ChatEngine.refresh_affect`). These traits and the tone colors derived from
+    them are a parallel heuristic over the same inputs; they can move opposite
+    to the steering vector and must not be treated as ground truth about what
+    the gate is doing. The one exception is `shift`, which
+    `ChatEngine.refresh_affect` overwrites with the post-dynamics vector delta.
     """
     if affective_vectors.size == 0:
         return {
@@ -38,6 +48,14 @@ def compute_traits(
     vec_norm = float(np.linalg.norm(last))
     engagement = float(np.clip(spike_rate * 2.0 + vec_norm * 0.5, 0.0, 1.0))
 
+    # `mean_firing_rate` changed meaning in NEXT_STEPS T11: it was a mean over
+    # an 8-step window, and is now the *instantaneous* spike fraction at the
+    # final timestep of `sequence_affective_vectors`. Same [0,1] range, but far
+    # spikier turn to turn. `arousal` feeds `dominant_tone()`
+    # (src/chat/tone_markers.py), which drives the CLI and web tone colors, so
+    # those cuts are still the pre-T11 ones and have not been re-validated
+    # against measured post-T11 arousal. Retune in `dominant_tone`, not here,
+    # and re-pin `tests/test_tone_thresholds.py` when you do.
     firing = 0.0
     if snn_stats and "mean_firing_rate" in snn_stats:
         firing = float(np.clip(snn_stats["mean_firing_rate"], 0.0, 1.0))

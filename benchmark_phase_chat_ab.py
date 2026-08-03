@@ -185,7 +185,7 @@ def benchmark_phase_chat_ab(max_new_tokens: int = BENCHMARK_MAX_NEW_TOKENS) -> d
     return results
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="chat_ab")
 def main(max_new_tokens: int = BENCHMARK_MAX_NEW_TOKENS):
     result = benchmark_phase_chat_ab.remote(max_new_tokens)
     print(json.dumps(result, indent=2))

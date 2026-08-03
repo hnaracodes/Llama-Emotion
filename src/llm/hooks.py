@@ -89,56 +89,12 @@ def register_affective_hooks(
     return handles
 
 
-def patch_attention_pre_softmax(layer, bias_fn: Callable[[], torch.Tensor]):
-    """
-    Advanced (Phase 4b): wrap LlamaAttention.forward to add bias before softmax.
-    Disable FlashAttention on instrumented layers. bias_fn returns (num_heads,) or scalar.
-    """
-    import math
-
-    import torch.nn.functional as F
-    from transformers.models.llama.modeling_llama import repeat_kv
-
-    attn = layer.self_attn
-    original_forward = attn.forward
-
-    def forward_with_bias(hidden_states, *args, **kwargs):
-        # Reuse standard path up to attn_weights (simplified; no cache for brevity)
-        bsz, q_len, _ = hidden_states.size()
-        query_states = attn.q_proj(hidden_states)
-        key_states = attn.k_proj(hidden_states)
-        value_states = attn.v_proj(hidden_states)
-        query_states = query_states.view(
-            bsz, q_len, attn.num_heads, attn.head_dim
-        ).transpose(1, 2)
-        key_states = key_states.view(
-            bsz, q_len, attn.num_key_value_heads, attn.head_dim
-        ).transpose(1, 2)
-        value_states = value_states.view(
-            bsz, q_len, attn.num_key_value_heads, attn.head_dim
-        ).transpose(1, 2)
-        key_states = repeat_kv(key_states, attn.num_key_value_groups)
-        value_states = repeat_kv(value_states, attn.num_key_value_groups)
-        attn_weights = torch.matmul(
-            query_states, key_states.transpose(2, 3)
-        ) / math.sqrt(attn.head_dim)
-        bias = bias_fn()
-        if bias is not None:
-            attn_weights = attn_weights + bias.to(attn_weights.device).view(
-                1, -1, 1, 1
-            )
-        attn_weights = F.softmax(attn_weights, dim=-1, dtype=torch.float32).to(
-            query_states.dtype
-        )
-        attn_output = torch.matmul(attn_weights, value_states)
-        attn_output = attn_output.transpose(1, 2).contiguous().reshape(
-            bsz, q_len, -1
-        )
-        attn_output = attn.o_proj(attn_output)
-        return attn_output, None, None
-
-    attn.forward = forward_with_bias
-    return original_forward
+# Removed for NEXT_STEPS T15: `patch_attention_pre_softmax` (a Phase 4b
+# pre-softmax attention-bias patch) recomputed Q/K/V from scratch and returned
+# `(attn_output, None, None)`, discarding past_key_value entirely. Any
+# incremental decode through it would have silently re-attended only the
+# current chunk. It had no callers. Re-adding a pre-softmax bias path requires
+# threading the KV cache through and a multi-token generation test.
 
 
 class AffectiveState:

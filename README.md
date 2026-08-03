@@ -6,22 +6,48 @@ Research system that teaches a **frozen** Llama 3.2 1B to respond with affect-co
 
 The shipped product is further along: **EmpatheticDialogues-supervised Gate v3.1**, collapse-hardened interactive chat (CLI + React web), Microscope API, and documented behavioral benchmarks. Full write-ups live in [`docs/`](docs/) and [`data/README.md`](data/README.md).
 
+> ### Status: v4.0 retrained and re-verified (August 2026)
+>
+> A correctness pass (`NEXT_STEPS.md` T1–T17) fixed bugs that changed the affect
+> representation itself, not just the code around it — most importantly the composed
+> affect loop was unstable and **saturated at the clip ceiling** (T1), and the SNN
+> membrane **integrated each spike up to 8×** (T11). The full encoder → SNN → gate
+> cascade has since been retrained and the benchmarks re-run.
+>
+> Three headline results, all from experiments that had never been run before:
+>
+> - **The 10-turn chat soak passes and the runtime collapse guard never fires.** The
+>   affect norm rises 0.240 → 0.558 across turns without saturating, which is the direct
+>   empirical confirmation that T1 was the load-bearing bug.
+> - **The learned gate beats a norm-matched difference-of-means activation-steering
+>   control 5–0–1**, moving the logit distribution ~4× further at equal injection
+>   magnitude. This was the project's most important missing control, and it was built
+>   to be able to win.
+> - **The spiking amygdala earns its place**: held-out listener CE delta is 31% higher
+>   with the SNN than with the encoder wired straight to the gate (1.011 vs 0.772),
+>   corroborated independently on a second sample set.
+>
+> Full numbers in [`docs/results.md`](docs/results.md).
+
 ---
 
-## Current state (July 2026)
+## Current state (August 2026)
 
 | Layer | Status | Notes |
 |-------|--------|-------|
 | **W4 Llama 3.2 1B** | Done | Frozen NF4 weights (bitsandbytes); ~4 GB VRAM class for chat |
-| **Affect encoder** | Trained | Hybrid MiniLM-L6-v2 + MLP → 32-d; test VAD MAE **0.160** |
-| **LIF amygdala (SNN)** | Trained | Spike path reconstructs lexicon targets; membrane carryover in chat (M2) |
-| **Affective gate** | **v3.1** | Listener CE + neutral noop; tag `v3.1_listener_ce_hardened` |
+| **Affect encoder** | Trained (v4.0) | Hybrid MiniLM-L6-v2 + MLP → 32-d; test VAD MAE **0.152** |
+| **LIF amygdala (SNN)** | Trained (v4.0) | Streaming membrane (T7/T11); train MSE 0.138 → 0.125 |
+| **Affective gate** | **v4.0** | Listener CE + neutral noop; collapse-hard-gated CE-delta selection. Held-out CE delta **+0.606**, collapse-free |
 | **Interactive chat** | Done | CLI (`chat.py`), Modal worker, runtime collapse guard |
 | **Emotion Microscope API** | Done | FastAPI `/chat`, `/state`, `/reset`, `/health` |
 | **React web UI** | Done | Vite SPA + Modal deploy (`run_web_serve.py`) |
 | **Holdout scenarios** | Done | 29 eval-only scripts in `data/scenarios/` |
-| **Behavioral verification** | Done | Phase 4, chat A/B, scenarios — collapse-free on Modal |
-| **10-turn chat soak (256 tok)** | Script ready | `benchmark_phase_chat_soak.py` **not yet run on GPU** |
+| **Behavioral verification** | **Passed (v4.0)**, with a caveat | Collapse-free across all 37 rows (5 Phase 4 prompts, 3 chat A/B, 29 scenarios) — but measured *inside* the SNN ablation, so on the ablation `snn` arm (3 epochs) rather than the canonical gate (2 epochs). Same configuration, different checkpoint. The standalone `phase4_extended` / `phase_chat_ab` / `phase_scenarios` artifacts on the volume are still v3.1-era |
+| **10-turn chat soak (256 tok)** | **Passed** | Collapse guard never fired; affect norm 0.240 → 0.558, no saturation |
+| **Steering baseline (does the architecture help?)** | **Passed** | Learned gate beats norm-matched difference-of-means 5–0–1 |
+| **SNN ablation (does the SNN help?)** | **Passed** | Held-out listener CE delta **+31%** with the SNN (1.011 vs 0.772) |
+| **T10 rollout (exposure bias)** | Measured, off by default | Regressed CE delta 0.588 vs 0.606, and the guard already never fires |
 | **TRIBEv2 / fMRI alignment** | Optional / stub | Not the v1 supervisor; brain-alignment reports `scientific: false` without fMRI |
 
 **Canonical checkpoints** live on Modal volume `saa-models` (`/models/{affect,snn,gate}/`).
@@ -46,7 +72,7 @@ AffectDynamics (leaky integrator) → AffectiveGate → forward hooks on Llama l
 Frozen Llama-3.2-1B-Instruct (W4)  →  reply (hooks on only when affect is non-neutral)
 ```
 
-**Neutral policy (AF-4):** hooks **off** when `‖affect‖ ≈ 0` — not “zero vector through a trained bias.”
+**Neutral policy (AF-4):** hooks **off** when the affect vector is dominantly neutral — decided on the macro-bucket slice (dims 3–7), not on `‖affect‖`. A magnitude threshold cannot express this: the SNN's `fc1` bias keeps `‖affect‖` well above zero even for an all-zero spike train, so the old norm-only test left hooks on for every turn. See [`docs/results.md`](docs/results.md) § P0 correctness pass.
 
 **Supervision (v1):** EmpatheticDialogues emotion labels → fixed **lexicon prototypes** (VAD + macro buckets), **not** human continuous ratings and **not** TRIBEv2/fMRI. TRIBEv2 remains an optional inference channel only.
 
@@ -54,29 +80,36 @@ Frozen Llama-3.2-1B-Instruct (W4)  →  reply (hooks on only when affect is non-
 
 ## What we can verify (supported claims)
 
-Evidence from Modal runs + unit tests after Gate v3.1 hardening and collapse-detector fixes ([`docs/results.md`](docs/results.md), [`data/README.md`](data/README.md)):
+All rows below are measured on **v4.0** checkpoints (retrained 2026-08-02). Full numbers
+and caveats in [`docs/results.md`](docs/results.md).
+
+One claim was *withdrawn* on measurement rather than superseded: the affect/user coupling
+correlation was computing Pearson r over as few as two points, and over float32 rounding
+noise (T9). The honest 10-turn value is r ≈ 0.008, so **the coupling claim is unsupported**.
 
 | Claim | Evidence |
 |-------|----------|
-| Encoder maps text to lexicon VAD geometry | Test VAD MAE **0.160** (held-out EmpatheticDialogues) |
-| Trained stack modulates short-form generation | Phase 4: text changed **5/5**, mean logit KL **0.312**, empathy_delta **+0.037** |
-| Neutral baseline is honest | Hooks-off for neutral (AF-4) in chat + Phase 4 |
-| Gate training holdout is collapse-free | 500×2: `collapse_score: 0.0`, `any_collapse: false` from step 550+ |
-| Gate is not inert | Holdout `text_changed` + non-zero `gate_output_norm`; Phase 4 `fraction_text_changed ≥ 0.8` |
-| Chat A/B is collapse-free with real modulation | distress / neutral / hopeful: all `collapse_detected: false`; distress/hopeful differ from neutral (`text_changed`, empathy deltas ≈ +0.25) |
-| Scenario holdout is collapse-free | Hooks-on generation checked on **generated text only** (`stats["new_text"]`) |
-| Runtime chat has a safety net | Collapse detector → hooks-off retry → safe fallback; gate health at load |
-| Unit/integration suite is green | **143 tests** pass (commit `c4f9aa8`); CUDA-only / unimplemented modules may skip |
+| Encoder maps text to lexicon VAD geometry | Test VAD MAE **0.152** (held-out EmpatheticDialogues) |
+| Affect state is stable and informative over a session | Soak norm trajectory **0.240 → 0.558** across 10 turns, no saturation (T1) |
+| The architecture beats plain activation steering | **5–0–1** vs a norm-matched difference-of-means control; ~4× logit KL at equal magnitude |
+| The spiking amygdala contributes | Held-out listener CE delta **1.011 vs 0.772** (+31%) against an encoder-direct arm on an identical schedule |
+| Trained stack modulates generation | `fraction_text_changed` **37/37** rows; gate held-out CE delta **+0.606** |
+| Neutral baseline is honest | Content-based AF-4 policy (T3), tested unmocked against the real predicate |
+| Runtime chat is collapse-free | **0 collapses / 0 recoveries** over 10 turns × 256 tokens, and 0 across all 37 benchmark rows |
+| Runtime chat has a safety net | Collapse detector → hooks-off retry → safe fallback; gate health + arm provenance at load |
+| Unit/integration suite is green | **289 tests** pass, 5 skipped; CUDA-only / checkpoint-dependent modules skip |
 
 ### Success criteria (benchmarks for “green”)
 
 | Benchmark | Target | Status |
 |-----------|--------|--------|
-| Phase 4 extended | `fraction_text_changed` ≥ 0.8, mean KL > 0.05, phenotype empathy_delta ≥ 0 | **Met** (post v3.1) |
-| Chat A/B | No empathy-token run-length collapse; coherent previews; distress ≠ neutral | **Met** (after detector fix) |
-| Holdout scenarios | `collapse_detected: false` on hooks-on; factual prompts must not degrade into loops | **Met** for collapse; quality still lexical/heuristic |
-| Chat soak (10 turns × 256 tokens) | `summary.passed == true`, 0 collapses | **Pending** GPU run |
-| pytest | Chat / gate / collapse / microscope coverage green | **Met** (143 pass at hardening commit) |
+| Phase 4 extended | `fraction_text_changed` ≥ 0.8, mean KL > 0.05 | **Met** (1.0 changed, KL 0.166) |
+| Chat A/B | No empathy-token run-length collapse; coherent previews | **Met** (0 collapses) |
+| Holdout scenarios | `collapse_detected: false` on hooks-on; factual prompts must not degrade into loops | **Met** (0/29 collapses) |
+| Chat soak (10 turns × 256 tokens) | `summary.passed == true`, 0 collapses | **Met** (`passed: true`, guard never fired) |
+| SNN ablation | `snn` beats `encoder_direct` on held-out listener CE delta | **Met** (1.011 vs 0.772, +31%) |
+| Steering baseline | Learned gate beats norm-matched difference-of-means control | **Met** (5–0–1, `primary_beats_control: true`) |
+| pytest | Chat / gate / collapse / microscope coverage green | **Met** (289 pass, 5 skipped) |
 
 ---
 
@@ -84,16 +117,24 @@ Evidence from Modal runs + unit tests after Gate v3.1 hardening and collapse-det
 
 | Limitation | Why |
 |------------|-----|
-| **Human-quality empathy** | Metrics are lexical/embedding heuristics — no human eval |
+| **Human-quality empathy** | Metrics are lexical/embedding heuristics — no human eval. Measured `mean_empathy_delta` is in fact **negative** (−0.031) while listener CE delta is strongly positive, which says the lexical instrument is wrong more than it says anything about empathy |
 | **Accurate emotion detection** | Targets are lexicon prototypes from coarse labels, not ratings |
 | **“Brain-aligned” / amygdala clone** | Architecture is brain-*inspired*; no fMRI correlation in v1 |
-| **SNN improves quality beyond encoder** | Encoder+SNN vs encoder-only ablation not published as decisive |
-| **Long-session stability at 256 tokens/turn** | Soak script exists; **no empirical Modal result yet** |
-| **Teacher-forcing ≡ rollout** | Gate trains on gold listener tokens; inference samples its own (exposure bias) |
+| **Trained by STDP / local plasticity** | The SNN is trained with Adam + BPTT + surrogate gradients. STDP is implemented but isolated in `src/experimental/` and called by nothing (a test enforces this) |
+| **Free capacity in dims 8–31 is used** | T2 stopped force-regressing them to zero, but nothing rewards using them: measured `free_dim_abs_mean` is 0.0013 and shrinks each epoch. The capacity is nominally free and effectively dead |
+| **Affect tracks user emotion turn-to-turn** | Coupling r ≈ 0.008 over 10 turns. Earlier ±1.0 values were n=2 artifacts; a −0.87 was Pearson r over float32 rounding noise (T9) |
+| **Tone labels are calibrated** | `dominant_tone` thresholds were tuned against pre-T11 firing rates (~8× over-integrated). Unreliable until re-tuned (T17) |
+| **Stability beyond 10 turns / 256 tokens** | The soak passes at that length, but nothing longer has been measured |
+| **Rollout training helps** | Measured and it does not: held-out CE delta 0.588 with rollout vs 0.606 teacher-forced, and the collapse guard already never fires without it. Implemented and tested, off by default (T10) |
 
 ### Historical failure mode (fixed)
 
 Gate **v1** (empathy-token logprob) and **v2** (contrastive) **collapsed** on multi-turn holdouts into `feel`/`sorry` loops. Lexical `empathy_delta` looked good while quality failed. **Gate v3 / v3.1** (listener CE + neutral noop + training audits) + collapse detection on `new_text` only resolved that in the published benchmarks.
+
+On **v4.0** the runtime collapse guard never fires — 0 recoveries across the 10-turn soak
+and 0 collapses across all 37 benchmark rows. T10 predicted exposure bias was the root
+cause and added scheduled sampling to address it; the measurement says the symptom was
+already gone, so that hypothesis is untested rather than confirmed.
 
 ---
 
@@ -144,7 +185,7 @@ See [`web/README.md`](web/README.md).
 ```bash
 # M1 stack (encoder + SNN; gate separately)
 python -m modal run train_m1.py
-python -m modal run train_gate.py --max-samples 500 --epochs 2   # Gate v3.1
+python -m modal run train_gate.py --max-samples 500 --epochs 2   # Gate v4.0
 
 # Behavioral verification bundle
 python scripts/run_behavioral_verification.py --skip-train
@@ -175,7 +216,7 @@ pytest tests/ -q
 | Path | Role |
 |------|------|
 | `src/affective/` | Encoder, lexicon, dynamics, coupling, ED dataset |
-| `src/brain/` | LIF amygdala, STDP, checkpoints |
+| `src/brain/` | LIF amygdala (Adam + BPTT + surrogate gradients), checkpoints |
 | `src/train/` | Encoder / SNN / gate training (listener CE) |
 | `src/chat/` | `ChatEngine`, session metrics schema v2, collapse guard |
 | `src/serve/` | Microscope FastAPI |
