@@ -1,4 +1,23 @@
-"""Spike-timing-dependent plasticity for local SNN adaptation."""
+"""Spike-timing-dependent plasticity — EXPLORATORY, NOT IN THE TRAINED PATH.
+
+This module is imported by nothing except its own tests. `LIFAmygdala` is
+trained with Adam + BPTT through snnTorch's surrogate gradients
+(`src/train/snn.py`); no local, biologically-plausible learning rule is used
+anywhere in training or inference. Do not cite this file as evidence that the
+system learns via STDP.
+
+It lives here rather than in `src/brain/` so that its status is visible from
+the import path. It was moved out of `src/brain/stdp.py` for NEXT_STEPS T14;
+it is kept rather than deleted because NEXT_STEPS R4 proposes wiring
+`STDPUpdater` into `ChatEngine` as an online, unsupervised within-conversation
+adaptation pass measured against a frozen-SNN control. If R4 is implemented,
+move this module back into `src/brain/` at that time.
+
+Known limitation carried over from the original module: the default
+`w_min=0.0` clamps weights to non-negative values, which is wrong for a layer
+whose pretrained weights straddle zero. Callers must pass a `w_min` matching
+the layer's actual weight range (see `docs/teaching_ai_emotion_plan.md` AF-10).
+"""
 
 from __future__ import annotations
 

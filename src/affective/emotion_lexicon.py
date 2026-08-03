@@ -7,8 +7,32 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
+import torch.nn.functional as F
 
 from src.config import AFFECT_DIM
+
+# Dims 0-2 are VAD, 3-7 are the macro buckets; 8+ are free capacity with no
+# label. `vad_to_32d` zero-fills 8-31, so a full-vector MSE against that target
+# actively regresses the free dims to zero — see NEXT_STEPS.md T2.
+SUPERVISED_DIMS = 8
+
+# The free dims have no target, so nothing bounds them. Without a small penalty
+# they can drift large enough to swamp the supervised prefix once the vector is
+# L2-normalized downstream.
+FREE_DIM_PENALTY_WEIGHT = 1e-3
+
+
+def _masked_mse(
+    pred: torch.Tensor, target: torch.Tensor, k: int = SUPERVISED_DIMS
+) -> torch.Tensor:
+    """Supervise only the interpretable prefix; leave dims k: free.
+
+    Shared by `src/train/encoder.py` and `src/train/snn.py` so the two stages
+    cannot drift apart on what counts as supervised.
+    """
+    return F.mse_loss(pred[..., :k], target[..., :k])
+
 
 # EmpatheticDialogues 32 situation-emotion labels (+ aliases).
 EMOTION_VAD: dict[str, tuple[float, float, float]] = {
@@ -139,7 +163,11 @@ def vad_to_32d(
 ) -> np.ndarray:
     """
     Build a 32-d label vector with interpretable prefix (§1.3):
-      0–2 VAD, 3–7 macro buckets, 8–31 reserved (zeros for supervision targets).
+      0–2 VAD, 3–7 macro buckets, 8–31 reserved (left zero, *not* supervised).
+
+    The trailing zeros are padding, not targets. Training loops must mask the
+    loss to the first `SUPERVISED_DIMS` entries (`_masked_mse`); treating this
+    whole vector as an MSE target is the T2 bug that pinned dims 8–31 to zero.
     """
     vec = np.zeros(AFFECT_DIM, dtype=np.float32)
     vec[0] = float(np.clip(valence, -1.0, 1.0))
@@ -161,7 +189,13 @@ def lexicon_metadata() -> dict[str, Any]:
         "affect_dim": AFFECT_DIM,
         "vad_dims": [0, 1, 2],
         "macro_bucket_dims": [3, 4, 5, 6, 7],
-        "learned_dims": list(range(8, AFFECT_DIM)),
+        "supervised_dims": SUPERVISED_DIMS,
+        # Genuinely learned only post-T2: before the loss was masked these dims
+        # were regressed to zero at both the encoder and SNN stages, so this key
+        # advertised capacity the training procedure was actively suppressing.
+        # They now carry whatever within-emotion structure the contrastive term
+        # finds, bounded by FREE_DIM_PENALTY_WEIGHT.
+        "learned_dims": list(range(SUPERVISED_DIMS, AFFECT_DIM)),
         "emotions": sorted(k for k in EMOTION_VAD if k not in ("neutral", "distress", "hopeful_recovery")),
         "macro_buckets": list(MACRO_BUCKETS),
     }

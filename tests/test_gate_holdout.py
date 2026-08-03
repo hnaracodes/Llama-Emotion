@@ -1,12 +1,19 @@
 """Gate holdout collapse detection tests."""
 
+from src.affective.dataset import EmpatheticDialoguesDataset
 from src.benchmark.gate_holdout import (
     collapse_score,
     detect_empathy_collapse,
     detect_glued_empathy_morphs,
     holdout_prompts,
+    select_holdout_ce_samples,
 )
-from src.config import GATE_TRAIN_HOLDOUT_PROMPTS, PHASE4_ABLATION_PROMPTS
+from src.config import (
+    GATE_HOLDOUT_CE_SAMPLES,
+    GATE_HOLDOUT_CE_SEED,
+    GATE_TRAIN_HOLDOUT_PROMPTS,
+    PHASE4_ABLATION_PROMPTS,
+)
 
 
 def test_detect_feelfeel_collapse():
@@ -143,6 +150,106 @@ def test_full_prompt_plus_reply_with_scripted_history_not_collapsed():
     )
     assert detect_empathy_collapse(full_text) is False
     assert collapse_score(full_text) < 0.5
+
+
+# --- T4: the held-out CE tiebreaker sample set ----------------------------
+# Checkpoint selection now compares held-out listener CE, so the sample set has
+# to be (a) identical on every eval and every run, and (b) drawn from a split
+# the gate never trains on. Either property failing silently turns the quality
+# term into noise or into leakage.
+
+_CSV_HEADER = "conv_id,utterance_idx,context,prompt,speaker_idx,utterance,selfeval\n"
+
+
+def _write_corpus(tmp_path, *, train_convs: int, valid_convs: int):
+    """Write a minimal two-split EmpatheticDialogues corpus and load both splits."""
+
+    def rows(prefix: str, count: int) -> str:
+        out = []
+        for i in range(count):
+            cid = f"{prefix}{i}"
+            out.append(
+                f"{cid},0,sad,{prefix} prompt {i},0,{prefix} speaker line {i},5|5\n"
+                f"{cid},1,sad,{prefix} prompt {i},1,{prefix} listener line {i},5|5\n"
+            )
+        return "".join(out)
+
+    (tmp_path / "empchat_train.csv").write_text(
+        _CSV_HEADER + rows("train", train_convs), encoding="utf-8"
+    )
+    (tmp_path / "empchat_valid.csv").write_text(
+        _CSV_HEADER + rows("valid", valid_convs), encoding="utf-8"
+    )
+    train = EmpatheticDialoguesDataset("train", data_dir=tmp_path)
+    valid = EmpatheticDialoguesDataset("valid", data_dir=tmp_path)
+    return train, valid
+
+
+def test_ce_sample_selection_is_deterministic_under_the_fixed_seed(tmp_path):
+    _, valid = _write_corpus(tmp_path, train_convs=10, valid_convs=40)
+
+    first = select_holdout_ce_samples(valid.samples)
+    second = select_holdout_ce_samples(valid.samples)
+    assert [s.conv_id for s in first] == [s.conv_id for s in second]
+    assert len(first) == GATE_HOLDOUT_CE_SAMPLES
+
+    # A different seed must pick a different set, or "seeded" means nothing.
+    other = select_holdout_ce_samples(valid.samples, seed=GATE_HOLDOUT_CE_SEED + 1)
+    assert [s.conv_id for s in other] != [s.conv_id for s in first]
+
+
+def test_ce_sample_selection_is_independent_of_input_order(tmp_path):
+    """Selection must not drift with CSV row / dict iteration order.
+
+    The set is re-derived on every holdout eval and on both arms of the SNN
+    ablation; if it depended on load order, "fixed sample set" would only hold
+    within a single process.
+    """
+    _, valid = _write_corpus(tmp_path, train_convs=5, valid_convs=40)
+
+    forward = select_holdout_ce_samples(valid.samples)
+    reversed_ = select_holdout_ce_samples(list(reversed(valid.samples)))
+    assert [s.conv_id for s in forward] == [s.conv_id for s in reversed_]
+
+
+def test_ce_samples_are_disjoint_from_the_training_split(tmp_path):
+    train, valid = _write_corpus(tmp_path, train_convs=30, valid_convs=40)
+
+    selected = select_holdout_ce_samples(valid.samples)
+    assert selected
+    train_ids = {s.conv_id for s in train.samples}
+    train_texts = {u for s in train.samples for u in s.utterances}
+
+    for sample in selected:
+        assert sample.split == "valid"
+        assert sample.conv_id not in train_ids
+        assert not train_texts.intersection(sample.utterances)
+
+
+def test_ce_samples_all_have_a_usable_listener_pair(tmp_path):
+    """Every selected sample must yield a (context, listener reply) pair.
+
+    A sample without one contributes nothing to the CE delta, so silently
+    including them would shrink the effective sample count below the
+    configured GATE_HOLDOUT_CE_SAMPLES without saying so.
+    """
+    _, valid = _write_corpus(tmp_path, train_convs=1, valid_convs=25)
+
+    for sample in select_holdout_ce_samples(valid.samples):
+        pair = sample.gate_context_and_listener()
+        assert pair is not None
+        context, reply = pair
+        assert context and reply.strip()
+
+
+def test_ce_sample_selection_handles_a_short_split(tmp_path):
+    """Fewer eligible conversations than requested is capped, not an error."""
+    _, valid = _write_corpus(tmp_path, train_convs=1, valid_convs=3)
+
+    selected = select_holdout_ce_samples(valid.samples)
+    assert len(selected) == 3
+    assert select_holdout_ce_samples([]) == []
+    assert select_holdout_ce_samples(valid.samples, n=0) == []
 
 
 def test_glued_morph_fallback_still_fires_on_dominated_short_text():

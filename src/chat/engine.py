@@ -26,14 +26,25 @@ from src.config import (
     CHAT_KV_BITS,
     CHAT_MAX_HISTORY_TOKENS,
     CHAT_MAX_NEW_TOKENS,
+    CHAT_NEUTRAL_DOMINANCE,
     DEFAULT_REPETITION_PENALTY,
+    DEFAULT_TEMPERATURE,
     DELTA_THETA,
     GATE_NOOP_EPS,
+    GATE_USE_SNN,
     GATE_VERSION,
     MODEL_ID,
 )
 from src.affective.affect_norm import clip_affect_norm
+from src.affective.emotion_lexicon import MACRO_BUCKETS
 from src.llm.hooks import AffectiveGate, AffectiveState, register_affective_hooks
+
+# Layout of the 32-d affect vector (src/affective/emotion_lexicon.py):
+# dims 0-2 VAD, dims 3-7 macro buckets, 8+ free capacity. Derived from
+# MACRO_BUCKETS rather than hardcoded so the two cannot drift apart.
+MACRO_BUCKET_SLICE_START = 3
+MACRO_BUCKET_SLICE_END = MACRO_BUCKET_SLICE_START + len(MACRO_BUCKETS)
+NEUTRAL_BUCKET_IDX = MACRO_BUCKETS.index("neutral")
 
 
 class ChatEngine:
@@ -95,38 +106,78 @@ class ChatEngine:
             print(f"[chat] WARNING: {warning}", file=sys.stderr)
 
     def gate_health(self) -> dict[str, Any]:
-        """Report gate checkpoint provenance for CLI /status and health checks."""
+        """Report gate checkpoint provenance for CLI /status and health checks.
+
+        The version tag alone is not enough. Since T5 a gate can be trained on
+        encoder-direct affect vectors (`use_snn=False`), and chat *always* runs
+        the SNN — so an ablation-arm checkpoint is a genuine train/inference
+        mismatch that carries the same version string as a normal one. T10 adds
+        the same problem for rollout. Both are recorded on the checkpoint, so
+        they are reported here rather than relying on a remembered version bump.
+        """
+        meta = self._gate_load.meta or {}
         source = self._gate_load.source
-        warning: str | None = None
+        trained_with_snn = meta.get("use_snn")
+        trained_with_rollout = meta.get("rollout_enabled")
+
+        warnings: list[str] = []
         if source != "trained":
-            warning = (
+            warnings.append(
                 f"gate checkpoint source={source!r} — no trained gate found; "
                 "hooks will inject an untrained (near-random) bias. Train "
                 "with `py -3 -m modal run train_gate.py` first."
             )
-        elif self.gate_version != GATE_VERSION:
-            warning = (
-                f"gate checkpoint version={self.gate_version!r} does not match "
-                f"current config.GATE_VERSION={GATE_VERSION!r} — this checkpoint "
-                "predates or postdates the hardened v3.1 training/eval fixes; "
-                "behavior may not match docs/results.md."
-            )
+        else:
+            if self.gate_version != GATE_VERSION:
+                warnings.append(
+                    f"gate checkpoint version={self.gate_version!r} does not match "
+                    f"current config.GATE_VERSION={GATE_VERSION!r} — the affect "
+                    "representation it was fitted against has changed (see the T1/T2/T11 "
+                    "notes in docs/results.md); behavior may not match the documented "
+                    "results and a retrain is required."
+                )
+            if trained_with_snn is False and GATE_USE_SNN:
+                warnings.append(
+                    "gate checkpoint was trained with use_snn=False (the T5 ablation "
+                    "arm, encoder output straight to the gate) but chat runs the "
+                    "spiking amygdala — the gate is receiving a different affect "
+                    "distribution than it was fitted on."
+                )
         return {
             "source": source,
             "version": self.gate_version,
             "expected_version": GATE_VERSION,
             "healthy": self.gate_healthy,
-            "warning": warning,
+            "trained_with_snn": trained_with_snn,
+            "trained_with_rollout": trained_with_rollout,
+            "warning": "; ".join(warnings) if warnings else None,
         }
 
     def _should_modulate(self) -> bool:
-        """AF-4: hooks only when strength > 0 and affect vector is non-neutral."""
+        """AF-4: skip modulation when affect is absent or dominantly neutral.
+
+        A pure norm threshold cannot express "neutral": the SNN's fc1 bias
+        injects constant current even for an all-zero spike train, so
+        ``||affect||`` never approaches GATE_NOOP_EPS in live chat and hooks
+        would be on for every turn regardless of content. The macro-bucket
+        slice (dims 3-7) carries the content signal, so the neutral decision
+        is made there. See NEXT_STEPS.md T3.
+        """
         if self.session.hook_strength <= 0:
             return False
         vec = self.session.affect_vector
         if vec is None:
             return False
-        return float(np.linalg.norm(vec)) > GATE_NOOP_EPS
+        if float(np.linalg.norm(vec)) <= GATE_NOOP_EPS:
+            return False
+        bucket = np.asarray(vec, dtype=np.float32)[
+            MACRO_BUCKET_SLICE_START:MACRO_BUCKET_SLICE_END
+        ]
+        total = float(np.abs(bucket).sum())
+        if total <= 1e-6:
+            return False
+        neutral_share = float(bucket[NEUTRAL_BUCKET_IDX]) / total
+        return neutral_share < CHAT_NEUTRAL_DOMINANCE
 
     def _ensure_hooks(self, strength: float) -> None:
         """Legacy helper — prefer per-generation registration in generate_reply."""
@@ -252,7 +303,7 @@ class ChatEngine:
         user_text: str,
         *,
         max_new_tokens: int = CHAT_MAX_NEW_TOKENS,
-        temperature: float = 0.7,
+        temperature: float = DEFAULT_TEMPERATURE,
         return_introspection: bool = False,
     ) -> dict[str, Any]:
         from src.benchmark.gate_holdout import collapse_score, detect_empathy_collapse
@@ -400,7 +451,13 @@ class ChatEngine:
             prev_vector=prev_vector,
             snn_mem_state=self.session.snn_mem_state,
         )
-        new_vec = sig["vector"]
+        # Bound the drive before it enters the coupling/dynamics loop. The T1
+        # stability margin is derived for unit-norm input, but the SNN's output
+        # norm grows with membrane accumulation (~1.6 over a dozen turns), and
+        # the loop's fixed point scales linearly with it — so an unbounded
+        # drive re-saturates the clip no matter how AFFECT_DECAY is tuned.
+        # Clipping here caps the magnitude without touching direction.
+        new_vec = clip_affect_norm(np.asarray(sig["vector"], dtype=np.float32))
         self.session.snn_mem_state = sig.get("snn_mem_state")
 
         from src.config import AFFECT_MEMBRANE_RESET_TURNS
@@ -416,11 +473,11 @@ class ChatEngine:
 
         if prev_vector is not None:
             from src.affective.coupling import couple
-            from src.affective.dynamics import AffectDynamics
+            from src.affective.dynamics import CHAT_COUPLING, AffectDynamics
 
             if self.session.affect_dynamics is None:
                 self.session.affect_dynamics = AffectDynamics()
-            coupled = couple(new_vec, prev_vector, coupling=0.35)
+            coupled = couple(new_vec, prev_vector, coupling=CHAT_COUPLING)
             new_vec = self.session.affect_dynamics.step(coupled)
         elif self.session.affect_dynamics is None:
             from src.affective.dynamics import AffectDynamics

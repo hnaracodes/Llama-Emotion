@@ -170,3 +170,76 @@ def test_gate_health_stale_version_warns_but_source_trained():
     assert health["source"] == "trained"
     assert health["healthy"] is False
     assert "does not match" in health["warning"]
+
+
+def test_gate_health_warns_when_an_snn_ablation_gate_is_loaded_into_chat():
+    """T5 introduced a mismatch the version tag cannot express.
+
+    A `use_snn=False` gate was fitted on the encoder's output directly, but chat
+    always runs the spiking amygdala. Such a checkpoint carries the *current*
+    version string, so without this check it loads clean and silently receives a
+    different affect distribution than it was trained on.
+    """
+    model = _mock_model()
+    tok = _mock_tokenizer([_CLEAN_TEXT])
+    engine = _build_engine(
+        model,
+        tok,
+        LoadResult(
+            source="trained",
+            meta={"gate_version": GATE_VERSION, "use_snn": False},
+        ),
+    )
+    health = engine.gate_health()
+    assert health["version"] == GATE_VERSION
+    assert health["trained_with_snn"] is False
+    assert "use_snn=False" in health["warning"]
+
+
+def test_gate_health_does_not_warn_for_a_matching_snn_gate():
+    """Positive control: the T5 check must not fire on an ordinary checkpoint."""
+    model = _mock_model()
+    tok = _mock_tokenizer([_CLEAN_TEXT])
+    engine = _build_engine(
+        model,
+        tok,
+        LoadResult(
+            source="trained",
+            meta={"gate_version": GATE_VERSION, "use_snn": True, "rollout_enabled": False},
+        ),
+    )
+    health = engine.gate_health()
+    assert health["warning"] is None
+    assert health["trained_with_snn"] is True
+    assert health["trained_with_rollout"] is False
+
+
+def test_gate_health_reports_rollout_provenance():
+    """T10: a rollout-trained gate is a different training procedure, and the
+    version tag alone does not distinguish it from a teacher-forced one."""
+    model = _mock_model()
+    tok = _mock_tokenizer([_CLEAN_TEXT])
+    engine = _build_engine(
+        model,
+        tok,
+        LoadResult(
+            source="trained",
+            meta={"gate_version": GATE_VERSION, "use_snn": True, "rollout_enabled": True},
+        ),
+    )
+    assert engine.gate_health()["trained_with_rollout"] is True
+
+
+def test_gate_health_tolerates_a_checkpoint_predating_provenance_fields():
+    """Older checkpoints have no `use_snn`/`rollout_enabled` keys. Absent must
+    read as unknown (None), not as False — False would fire the T5 warning on
+    every pre-T5 gate."""
+    model = _mock_model()
+    tok = _mock_tokenizer([_CLEAN_TEXT])
+    engine = _build_engine(
+        model, tok, LoadResult(source="trained", meta={"gate_version": GATE_VERSION})
+    )
+    health = engine.gate_health()
+    assert health["trained_with_snn"] is None
+    assert health["trained_with_rollout"] is None
+    assert health["warning"] is None

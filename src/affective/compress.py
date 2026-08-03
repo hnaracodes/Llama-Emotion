@@ -1,4 +1,18 @@
-"""Compress high-dimensional TRIBEv2 / proxy trajectories to 32-d float32 affective vectors."""
+"""Compress high-dimensional TRIBEv2 / proxy trajectories to 32-d float32 affective vectors.
+
+Mixed status — read before importing (NEXT_STEPS T16):
+
+* `AffectiveCompressor` is **vestigial on the v1 path**. It belongs to the
+  TRIBEv2 fMRI channel and its only non-test caller is
+  `tribev2_client.pipeline_to_spikes`, reachable solely behind
+  `ChatEngine(use_tribev2=True)`. It supervises nothing: v1 trains and runs on
+  `src.affective.pipeline.run_encoder_pipeline`, which goes text → AffectEncoder
+  → 32-d and never touches this class. Do not wire it into the encoder or
+  training path — its ROI pooling is index-based over vertices it has no
+  anatomical mapping for, so its 32 dims are not the lexicon's 32 dims.
+* `normalize_affective` **is** on the v1 path (`pipeline.run_encoder_pipeline`,
+  `train/encoder.py`). Changing it changes trained behavior.
+"""
 
 from __future__ import annotations
 

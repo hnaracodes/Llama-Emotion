@@ -33,7 +33,25 @@ def color_enabled() -> bool:
 
 
 def dominant_tone(traits: dict[str, float]) -> str:
-    """Map trait scalars to a tone bucket (heuristic, display-only)."""
+    """Map trait scalars to a tone bucket (heuristic, display-only).
+
+    Display-only in the strict sense: the traits come from `compute_traits`,
+    which reads the encoder trajectory, not the post-dynamics affect vector
+    that drives the gate. These colors describe a parallel heuristic, not the
+    steering signal.
+
+    `arousal` here is derived from the SNN's `mean_firing_rate`, which NEXT_STEPS
+    T11 redefined from an 8-step windowed mean to the instantaneous per-step
+    spike fraction. The `arousal` cuts below (0.5 for `alert`, 0.35 for `calm`,
+    0.5 for `curious`) were tuned for the windowed regime and have NOT been
+    re-validated since. Measured on an untrained LIFAmygdala, the streaming rate
+    runs 1.7-4x the old windowed rate, i.e. `arousal` is biased *upward*, so the
+    drift is toward `alert` and away from `calm`. Retuning needs the same
+    measurement on a trained SNN checkpoint, not a guess.
+    `tests/test_tone_thresholds.py` pins the
+    current mapping so that drift shows up as a test failure rather than as
+    quietly different UI colors.
+    """
     engagement = traits.get("engagement", 0.0)
     arousal = traits.get("arousal", 0.0)
     tension = traits.get("tension", 0.0)

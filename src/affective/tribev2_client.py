@@ -1,4 +1,24 @@
-"""TRIBEv2 client with synthetic fallback for offline / CI testing."""
+"""TRIBEv2 client with synthetic fallback for offline / CI testing.
+
+Vestigial optional channel — NOT the v1 path (NEXT_STEPS T16). Nothing in this
+module supervises or trains anything. v1 uses
+`src.affective.pipeline.run_encoder_pipeline` (text → AffectEncoder → 32-d) for
+both training and inference; this module is reachable only at inference time
+behind `ChatEngine(use_tribev2=True)` and from the legacy demo scripts
+(`run_affective_pipeline.py`, `run_hybrid.py`, `scripts/smoke_chat_session.py`).
+
+Two hazards if you do enable it:
+
+* `run_tribev2_predict` catches every exception and returns
+  `synthetic_fmri_timeseries()` — a fixed-seed sine/noise signal that does not
+  depend on the transcript at all. The returned `source` string
+  (`"synthetic_fallback:..."`) is the ONLY signal that this happened; surface it
+  to the UI and to any saved artifact rather than dropping it.
+* The 32 dims produced here come from `AffectiveCompressor`'s index-based ROI
+  pooling, so they are not the same 32 dims as the emotion lexicon's. Affect
+  vectors from this path are not comparable to the encoder path's, and the gate
+  was never trained on them.
+"""
 
 from __future__ import annotations
 

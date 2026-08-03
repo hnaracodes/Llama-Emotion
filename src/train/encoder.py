@@ -34,7 +34,12 @@ def train_encoder_loop(
 ) -> dict:
     from src.affective.compress import normalize_affective
     from src.affective.dataset import EmpatheticDialoguesDataset
-    from src.affective.emotion_lexicon import save_lexicon_json
+    from src.affective.emotion_lexicon import (
+        FREE_DIM_PENALTY_WEIGHT,
+        SUPERVISED_DIMS,
+        _masked_mse,
+        save_lexicon_json,
+    )
     from src.affective.encoder import AffectEncoder
 
     backend = backend or AFFECT_ENCODER_BACKEND
@@ -67,13 +72,15 @@ def train_encoder_loop(
             return torch.tensor(0.0)
         return torch.stack(terms).mean()
 
-    def run_epoch(split_ds, train: bool) -> tuple[float, float]:
+    def run_epoch(split_ds, train: bool) -> tuple[float, float, float]:
+        """Returns (masked_mse, vad_mae, mean |pred[SUPERVISED_DIMS:]|)."""
         indices = list(range(len(split_ds)))
         if max_samples is not None:
             indices = indices[:max_samples]
         np.random.shuffle(indices)
         total_mse = 0.0
         total_vad_mae = 0.0
+        total_free_abs = 0.0
         n = 0
         if train:
             model.train()
@@ -98,40 +105,66 @@ def train_encoder_loop(
                 else:
                     with torch.no_grad():
                         pred = model(text)
-                    total_mse += float(F.mse_loss(pred, target).item())
+                    total_mse += float(_masked_mse(pred, target).item())
                     total_vad_mae += _vad_mae(pred, target)
+                    total_free_abs += float(
+                        pred[..., SUPERVISED_DIMS:].abs().mean().item()
+                    )
                     n += 1
 
             if train and batch_preds:
+                # T2: the label vector zero-fills dims 8-31, so the old
+                # full-vector MSE was actively regressing the free capacity to
+                # zero. Mask the supervision to the interpretable prefix.
                 mse = torch.stack(
-                    [F.mse_loss(p, t) for p, t in zip(batch_preds, batch_targets)]
+                    [_masked_mse(p, t) for p, t in zip(batch_preds, batch_targets)]
                 ).mean()
+                # Contrastive still spans the full 32-d vector — post-T2 it is
+                # the primary thing shaping dims 8-31.
                 contrastive = _contrastive_loss(batch_preds, batch_emotions)
-                loss = mse + AFFECT_ENCODER_CONTRASTIVE_WEIGHT * contrastive
+                free_penalty = FREE_DIM_PENALTY_WEIGHT * torch.stack(batch_preds)[
+                    ..., SUPERVISED_DIMS:
+                ].pow(2).mean()
+                loss = (
+                    mse
+                    + AFFECT_ENCODER_CONTRASTIVE_WEIGHT * contrastive
+                    + free_penalty
+                )
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
                 total_mse += float(mse.item())
                 for p, t in zip(batch_preds, batch_targets):
                     total_vad_mae += _vad_mae(p.detach(), t)
+                    total_free_abs += float(
+                        p[..., SUPERVISED_DIMS:].detach().abs().mean().item()
+                    )
                 n += len(batch_preds)
 
-        return total_mse / max(n, 1), total_vad_mae / max(n, 1)
+        return (
+            total_mse / max(n, 1),
+            total_vad_mae / max(n, 1),
+            total_free_abs / max(n, 1),
+        )
 
     history = []
     for epoch in range(epochs):
-        tr_mse, _ = run_epoch(train_ds, train=True)
-        va_mse, va_vad_mae = run_epoch(valid_ds, train=False)
+        tr_mse, _, _ = run_epoch(train_ds, train=True)
+        va_mse, va_vad_mae, va_free_abs = run_epoch(valid_ds, train=False)
         history.append(
             {
                 "epoch": epoch,
+                # Both *_mse entries are masked to dims :SUPERVISED_DIMS as of
+                # T2 and are not comparable to pre-T2 numbers.
                 "train_mse": tr_mse,
                 "valid_mse": va_mse,
                 "valid_vad_mae": va_vad_mae,
+                # T2 acceptance signal: was ~0 while dims 8-31 were supervised.
+                "valid_free_dim_abs_mean": va_free_abs,
             }
         )
 
-    _, test_vad_mae = run_epoch(test_ds, train=False)
+    _, test_vad_mae, test_free_abs = run_epoch(test_ds, train=False)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = out_dir / AFFECT_ENCODER_CKPT_NAME
@@ -152,6 +185,8 @@ def train_encoder_loop(
         "filtered_holdout_leaks_train": train_ds.filtered_count,
         "filtered_holdout_leaks_valid": valid_ds.filtered_count,
         "test_vad_mae": test_vad_mae,
+        "test_free_dim_abs_mean": test_free_abs,
+        "supervised_dims": SUPERVISED_DIMS,
         "checkpoint": str(ckpt_path),
         "history": history,
     }

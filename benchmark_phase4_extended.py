@@ -184,7 +184,15 @@ def benchmark_phase4_extended(
         )
 
     results["prompt_ablation"] = ablation_rows
-    results["phenotype"] = build_phenotype(ablation_rows)
+    # Pass the already-loaded frozen Llama so the phenotype can report reply
+    # perplexity, not just lexical word counts (NEXT_STEPS T8). Without it the
+    # report silently falls back to metric_type="heuristic" — the exact blind
+    # spot that let the v1/v2 empathy-token collapse look like success.
+    # Semantic similarity stays unavailable here: PHASE4_ABLATION_PROMPTS carry
+    # no gold listener replies to compare against.
+    results["phenotype"] = build_phenotype(
+        ablation_rows, model=model, tokenizer=tokenizer
+    )
     results["summary"] = {
         "prompts_total": len(PHASE4_ABLATION_PROMPTS),
         "prompts_text_changed_neutral_vs_high": prompts_changed,
@@ -213,7 +221,7 @@ def benchmark_phase4_extended(
     return results
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="phase4_extended")
 def main(strengths: str | None = None, skip_strength_sweep: bool = False):
     result = benchmark_phase4_extended.remote(
         strengths=strengths,

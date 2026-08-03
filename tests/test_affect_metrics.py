@@ -78,10 +78,33 @@ def test_compare_generations_full_text_across_scripted_transcripts_is_misleading
 
 
 def test_coupling_corr_from_affect_metrics():
+    """T9 contract: short arcs are unmeasurable; long arcs still give real r."""
     from src.affective.coupling import affect_coupling_corr
     from src.affective.emotion_lexicon import emotion_to_32d
 
-    t = [emotion_to_32d("sad"), emotion_to_32d("anxious"), emotion_to_32d("afraid")]
-    assert affect_coupling_corr(t, t) >= 0.99
-    rand = [emotion_to_32d("grateful"), emotion_to_32d("afraid")]
-    assert affect_coupling_corr(t, rand) < affect_coupling_corr(t, t)
+    short = [emotion_to_32d("sad"), emotion_to_32d("anxious"), emotion_to_32d("afraid")]
+    assert affect_coupling_corr(short, short) is None
+
+    long_arc = [
+        emotion_to_32d(e)
+        for e in (
+            "sad",
+            "anxious",
+            "afraid",
+            "lonely",
+            "angry",
+            "guilty",
+            "hopeful",
+            "grateful",
+            "content",
+            "neutral",
+        )
+    ]
+    identical = affect_coupling_corr(long_arc, long_arc)
+    assert identical is not None
+    assert identical >= 0.99
+
+    shuffled = [long_arc[i] for i in (0, 5, 2, 9, 4, 1, 7, 3, 8, 6)]
+    mixed = affect_coupling_corr(long_arc, shuffled)
+    assert mixed is not None
+    assert mixed < identical

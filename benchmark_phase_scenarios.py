@@ -191,7 +191,7 @@ def benchmark_phase_scenarios(
     return result
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="scenarios")
 def main(
     scenario_ids: str = "",
     max_scenarios: int = 8,

@@ -85,20 +85,52 @@ def run_local_verification() -> dict:
     log.append(_step("encoder_fixture_vad_mae", encoder_fixture_vad))
 
     def coupling_arc():
-        from src.affective.coupling import affect_coupling_corr, couple
+        from src.affective.coupling import (
+            MIN_COUPLING_SAMPLES,
+            affect_coupling_corr,
+            couple,
+            format_coupling_corr,
+        )
         from src.affective.dynamics import AffectDynamics
         from src.affective.emotion_lexicon import emotion_to_32d
 
-        user_traj = [emotion_to_32d(e) for e in ("sad", "anxious", "afraid")]
-        dyn = AffectDynamics()
-        internal = []
-        state = None
-        for u in user_traj:
-            state = couple(u, state, coupling=0.4)
-            internal.append(dyn.step(state))
+        def run_arc(emotions):
+            user_traj = [emotion_to_32d(e) for e in emotions]
+            dyn = AffectDynamics()
+            internal = []
+            state = None
+            for u in user_traj:
+                state = couple(u, state, coupling=0.4)
+                internal.append(dyn.step(state))
+            return user_traj, internal
+
+        # The 3-turn arc is kept deliberately: it must now report the
+        # insufficient-data marker rather than a confident-looking r (T9).
+        short_user, short_internal = run_arc(("sad", "anxious", "afraid"))
+        long_emotions = (
+            "sad",
+            "anxious",
+            "afraid",
+            "lonely",
+            "angry",
+            "guilty",
+            "hopeful",
+            "grateful",
+            "content",
+            "neutral",
+        )
+        long_user, long_internal = run_arc(long_emotions)
         return {
-            "coupling_corr": round(affect_coupling_corr(user_traj, internal), 4),
-            "final_norm": float(np.linalg.norm(internal[-1])),
+            "min_coupling_samples": MIN_COUPLING_SAMPLES,
+            "short_arc_turns": len(short_user),
+            "coupling_corr": format_coupling_corr(
+                affect_coupling_corr(short_user, short_internal)
+            ),
+            "long_arc_turns": len(long_user),
+            "coupling_corr_long_arc": format_coupling_corr(
+                affect_coupling_corr(long_user, long_internal)
+            ),
+            "final_norm": float(np.linalg.norm(long_internal[-1])),
         }
 
     log.append(_step("coupling_distress_arc", coupling_arc))

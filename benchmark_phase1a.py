@@ -75,7 +75,7 @@ def benchmark_w4_nf4(skip_fp16: bool = False) -> dict:
     return results
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="phase1a")
 def main(skip_fp16: bool = False):
     result = benchmark_w4_nf4.remote(skip_fp16=skip_fp16)
     print(json.dumps(result, indent=2))

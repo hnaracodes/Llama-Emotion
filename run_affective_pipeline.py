@@ -35,6 +35,6 @@ def run_phase2() -> dict:
     return result
 
 
-@app.local_entrypoint()
+@app.local_entrypoint(name="affective_pipeline")
 def main():
     print(json.dumps(run_phase2.remote(), indent=2))

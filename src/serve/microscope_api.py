@@ -9,7 +9,22 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from src.config import CHAT_MAX_NEW_TOKENS, DEFAULT_TEMPERATURE
+
 app = FastAPI(title="Llama-Emotion Microscope")
+
+# NEXT_STEPS T12 / docs/chat_hardening_plan.md gap 6: the API and the CLI used
+# to diverge on generation defaults, so the web UI and `chat.py` could produce
+# different behavior from identical input. Generation defaults now come from
+# src/config.py on both surfaces; the only remaining divergence is introspection,
+# which is a *reporting* choice rather than a generation parameter and is
+# declared explicitly below.
+#
+# Divergence justified: the Microscope UI exists to render live introspection
+# (rolling KL vs hooks-off, effective affect norm), so this surface asks for it
+# by default. It costs two extra forward passes per turn, which is why it is not
+# the shared default — the CLI opts in with `--introspect`.
+MICROSCOPE_RETURN_INTROSPECTION = True
 
 # Allow the Vite/React web UI (local dev + deployed static origin).
 _cors_origins = os.environ.get(
@@ -32,6 +47,9 @@ _sessions: dict[str, Any] = {}
 class ChatRequest(BaseModel):
     message: str
     session_id: str = "default"
+    max_new_tokens: int = CHAT_MAX_NEW_TOKENS
+    temperature: float = DEFAULT_TEMPERATURE
+    return_introspection: bool = MICROSCOPE_RETURN_INTROSPECTION
 
 
 def set_engine_factory(factory: Callable[[], Any] | None) -> None:
@@ -126,7 +144,12 @@ def health(session_id: str = "default") -> dict[str, Any]:
 @app.post("/chat")
 def chat(req: ChatRequest) -> dict[str, Any]:
     engine = _get_engine(req.session_id)
-    result = engine.generate_reply(req.message, return_introspection=True)
+    result = engine.generate_reply(
+        req.message,
+        max_new_tokens=req.max_new_tokens,
+        temperature=req.temperature,
+        return_introspection=req.return_introspection,
+    )
     vec = engine.session.affect_vector
     return {
         "reply": result["reply"],

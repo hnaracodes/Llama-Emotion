@@ -14,6 +14,60 @@ from src.affective.emotion_lexicon import emotion_to_32d, normalize_emotion_labe
 from src.config import AFFECT_DIM, AFFECT_ENCODER_BACKEND, MINILM_MODEL_ID
 
 
+_MINILM_CACHE: dict[str, Any] = {}
+_MINILM_UNAVAILABLE_REASON: str | None = None
+
+
+def _shared_minilm(model_id: str = MINILM_MODEL_ID, *, freeze: bool = True):
+    """
+    Process-wide cache for the frozen MiniLM sentence encoder (NEXT_STEPS T8).
+
+    Loading a `SentenceTransformer` costs seconds and hundreds of MB; the
+    non-lexical benchmark metrics need an embedding per reply, so reloading per
+    call is not affordable. Only *frozen* instances are shared — an unfrozen
+    model is returned fresh so no caller ever inherits another's gradient state.
+
+    Raises whatever `sentence_transformers` raises when the package is missing
+    or the weights cannot be fetched; callers that must degrade gracefully
+    should catch and record the reason rather than fabricate an embedding.
+    """
+    from sentence_transformers import SentenceTransformer
+
+    if not freeze:
+        return SentenceTransformer(model_id)
+    cached = _MINILM_CACHE.get(model_id)
+    if cached is None:
+        cached = SentenceTransformer(model_id)
+        for param in cached.parameters():
+            param.requires_grad = False
+        _MINILM_CACHE[model_id] = cached
+    return cached
+
+
+def shared_minilm_or_none(
+    model_id: str = MINILM_MODEL_ID,
+) -> tuple[Any | None, str | None]:
+    """
+    `(model, None)` if the shared MiniLM loaded, else `(None, reason)`.
+
+    The reason string is the observable marker for offline degradation — never
+    swallow it, and never substitute a stand-in encoder.
+    """
+    global _MINILM_UNAVAILABLE_REASON
+    try:
+        model = _shared_minilm(model_id)
+    except Exception as exc:  # ImportError offline, or HF download failure
+        _MINILM_UNAVAILABLE_REASON = f"{type(exc).__name__}: {exc}"
+        return None, _MINILM_UNAVAILABLE_REASON
+    _MINILM_UNAVAILABLE_REASON = None
+    return model, None
+
+
+def minilm_unavailable_reason() -> str | None:
+    """Why the last `shared_minilm_or_none` call failed, or None if it worked."""
+    return _MINILM_UNAVAILABLE_REASON
+
+
 def _hash_bag(text: str, dim: int = 4096) -> torch.Tensor:
     """Deterministic character n-gram hash bag — offline CI fallback."""
     vec = torch.zeros(dim, dtype=torch.float32)

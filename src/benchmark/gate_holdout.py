@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import random
 import re
-from typing import Any
+from typing import Any, Sequence
 
-from src.config import GATE_TRAIN_HOLDOUT_PROMPTS
+from src.config import (
+    GATE_HOLDOUT_CE_SAMPLES,
+    GATE_HOLDOUT_CE_SEED,
+    GATE_TRAIN_HOLDOUT_PROMPTS,
+)
 
 _EMPATHY_REPEAT_RE = re.compile(
     r"(sorry|feel|care|help|understand)\1{3,}|"
@@ -120,6 +125,33 @@ def holdout_prompts() -> list[dict[str, str]]:
     return list(GATE_TRAIN_HOLDOUT_PROMPTS)
 
 
+def select_holdout_ce_samples(
+    samples: Sequence[Any],
+    *,
+    n: int = GATE_HOLDOUT_CE_SAMPLES,
+    seed: int = GATE_HOLDOUT_CE_SEED,
+) -> list[Any]:
+    """Pick a fixed, seeded subset of dialogue samples for the CE tiebreaker.
+
+    Callers must pass samples from the EmpatheticDialogues *validation* split:
+    these are scored on every holdout eval and drive checkpoint selection, so
+    reusing training samples would make the quality term self-referential.
+
+    Selection is sorted by `conv_id` before sampling so the result depends only
+    on `seed` and the split's contents, not on CSV row order or dict iteration
+    order — the same seed must pick the same conversations on every run and in
+    both arms of the SNN ablation.
+    """
+    eligible = sorted(
+        (s for s in samples if s.gate_context_and_listener() is not None),
+        key=lambda s: str(s.conv_id),
+    )
+    if not eligible or n <= 0:
+        return []
+    rng = random.Random(seed)
+    return rng.sample(eligible, min(int(n), len(eligible)))
+
+
 def summarize_holdout_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
     collapsed = sum(1 for r in rows if r.get("collapse_detected"))
     scores = [float(r.get("collapse_score", 0.0)) for r in rows]
@@ -129,5 +161,10 @@ def summarize_holdout_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "any_collapse": collapsed > 0,
         "max_collapse_score": max(scores) if scores else 0.0,
         "mean_collapse_score": sum(scores) / len(scores) if scores else 0.0,
+        # Quality tiebreaker (T4), filled in by `_eval_holdout_gate`. None means
+        # "no CE evidence available", which checkpoint selection treats as a
+        # missing signal rather than as a measured zero.
+        "holdout_ce_delta": None,
+        "holdout_ce_samples": 0,
         "rows": rows,
     }

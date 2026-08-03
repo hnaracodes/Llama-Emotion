@@ -34,7 +34,25 @@ from src.chat.tone_markers import (
     format_shift_banner,
     format_status,
 )
-from src.config import AFFECT_REFRESH_SEC, CHAT_ASSISTANT_LABEL, CHAT_HOOK_STRENGTH
+from src.config import (
+    AFFECT_REFRESH_SEC,
+    CHAT_ASSISTANT_LABEL,
+    CHAT_HOOK_STRENGTH,
+    CHAT_MAX_NEW_TOKENS,
+    DEFAULT_TEMPERATURE,
+)
+
+# NEXT_STEPS T12 / docs/chat_hardening_plan.md gap 6: generation defaults live in
+# src/config.py so this CLI, the Modal worker (run_chat.py) and the Microscope
+# API (src/serve/microscope_api.py) resolve to the same max_new_tokens and
+# temperature. Do not reintroduce inline literals here.
+#
+# Divergence justified: introspection costs two extra forward passes per turn
+# and the CLI has nowhere to render rolling KL / effective affect norm, so it is
+# opt-in here (`--introspect`) while the Microscope API — whose UI exists to
+# display exactly those numbers — defaults it on
+# (MICROSCOPE_RETURN_INTROSPECTION).
+CLI_RETURN_INTROSPECTION = False
 
 
 def _print_shift_if_needed(result: dict) -> None:
@@ -106,9 +124,19 @@ def _repl(engine, modal_worker, args: argparse.Namespace) -> int:
             last_refresh_check = time.time()
 
         if modal_worker is not None:
-            result = modal_worker.chat_turn.remote(user_text, temperature=args.temperature)
+            result = modal_worker.chat_turn.remote(
+                user_text,
+                max_new_tokens=args.max_new_tokens,
+                temperature=args.temperature,
+                return_introspection=args.introspect,
+            )
         else:
-            result = engine.generate_reply(user_text, temperature=args.temperature)
+            result = engine.generate_reply(
+                user_text,
+                max_new_tokens=args.max_new_tokens,
+                temperature=args.temperature,
+                return_introspection=args.introspect,
+            )
 
         if result.get("collapse_detected"):
             print(format_collapse_warning(bool(result.get("recovered"))))
@@ -225,19 +253,32 @@ def _save_if_requested(engine, modal_worker, args, force: bool = False) -> str:
     return str(out)
 
 
-def main() -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
+    """CLI argument parser — also the single source of the CLI's resolved
+    generation defaults, which tests compare against the Microscope API's."""
     parser = argparse.ArgumentParser(description="Emotional CLI chat")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--local", action="store_true", help="Run on local CUDA GPU")
     mode.add_argument("--modal", action="store_true", help="Run via Modal worker")
     parser.add_argument("--strength", type=float, default=CHAT_HOOK_STRENGTH)
-    parser.add_argument("--temperature", type=float, default=0.7)
+    parser.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE)
+    parser.add_argument("--max-new-tokens", type=int, default=CHAT_MAX_NEW_TOKENS)
+    parser.add_argument(
+        "--introspect",
+        action="store_true",
+        default=CLI_RETURN_INTROSPECTION,
+        help="Request per-turn introspection (2 extra forward passes per turn)",
+    )
     parser.add_argument(
         "--output",
         type=str,
         default="data/artifacts/benchmarks/phase_chat.json",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    args = build_arg_parser().parse_args()
 
     if args.modal:
         return run_modal_cli(args)
